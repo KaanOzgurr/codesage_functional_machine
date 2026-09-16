@@ -1,0 +1,22 @@
+[project]
+name = "codesage"
+version = "0.1.0"
+description = "RAG-powered, terminal-based coding agent"
+requires-python = ">=3.10"
+dependencies = [
+    "typer>=0.27",
+    "rich>=13",
+    "chromadb>=1.0",
+    "tree-sitter>=0.23",
+    "tree-sitter-python>=0.23",
+]
+
+[project.scripts]
+codesage = "codesage.cli:app"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["codesage*"]
