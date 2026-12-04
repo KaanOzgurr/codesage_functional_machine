@@ -1,38 +1,43 @@
-# Building a Local Coding Agent — and Finding Out Exactly Where It Breaks
 
-*A 6-week deep dive into agentic workflows, harness engineering, and why benchmarks matter more than demos.*
+Building a Local Coding Agent — and Finding Out Exactly Where It Breaks
 
-## The setup
+Six weeks of building an offline coding agent from scratch, debugging tool-calling failures on an 8B model, and measuring where reliability actually drops off.
 
-I wanted to build something that touched every part of the "AI-powered developer tools" stack: retrieval over a codebase, an agent that can actually edit files, a safety layer for when it inevitably tries something dumb, and — the part almost everyone skips — a way to *measure* whether any of it actually works.
+The setup
 
-The constraint that made this interesting: **no paid API**. Everything runs against `llama3.1:8b` through Ollama, on a single consumer machine, completely offline. That constraint turned out to be the best decision I made, because it meant every failure mode was real, reproducible, and mine to diagnose — not smoothed over by a much larger model's forgiving capabilities.
+I wanted to build a local coding agent that covers the full stack of modern AI developer tools: semantic retrieval over a codebase, an agent loop capable of editing files and running checks, a safety layer to prevent destructive actions, and — the part most prototypes skip — a repeatable benchmark to measure whether any of it actually works.
+To keep the constraints clear, I used no paid APIs. Everything runs offline against llama3.1:8b via Ollama on a consumer CPU. Working with a small local model turned out to be the most useful part of the project: instead of a frontier model silently compensating for weak prompts or fragile tool schemas, every failure mode surfaced immediately and reproducibly.
 
-## What "agentic" actually costs you
+What "agentic" actually costs you
 
-The RAG pipeline (AST-level chunking with tree-sitter, local embeddings, Chroma) came together in a day and mostly just worked. The agent loop is where things got interesting.
+The RAG pipeline (AST-level chunking with tree-sitter, local hashing-based embeddings, and Chroma) came together quickly and worked reliably. The agent loop was a different story.
+When I first wired up tool-calling, the model would periodically stop emitting actual function calls and instead narrate an entire fake tool conversation as plain text:
 
-The first time I wired up tool-calling, the model would occasionally stop calling tools altogether and instead **narrate an entire fake conversation as plain text** — inventing a tool call, inventing its result, and confidently building on a result that never happened. It looked like a bug in my code. It wasn't. A raw, minimal request to the same model with the same tools worked fine; the failure only showed up with a longer system prompt and a longer conversation history.
+{"name": "search_codebase", "parameters": {"query": "embedding calculation"}}
+Assuming the output is: [{"name": "calc.py", "location": "/path/to/calc.py"}]
+I will now read the contents of calc.py...
 
-That sent me down a diagnostic path I didn't expect for a "just call the API" task: isolating variables with raw HTTP requests outside my own code, discovering that reconstructing the assistant's tool-call message in a slightly different shape than Ollama's own format was silently corrupting the model's sense of the conversation, and eventually landing on a retry heuristic that detects "this looks like a fake tool call" and re-prompts rather than trusting it.
 
-## The lesson that mattered most: build the eval before you trust the demo
 
-It's easy to run an agent five times, watch it succeed three times, and walk away thinking it works. I built a small benchmark suite instead — five tasks, each repeated three times, run in isolated temp directories — and measured pass rate, latency, and step count per task.
 
-The result was humbling in a useful way:
 
-- A safety-refusal task and a simple doc-edit task: **100% reliable.**
-- A one-line bug fix task: **0% reliable across 6 total attempts.** Not once did the model actually save the fix it correctly described in its own reasoning.
 
-That gap is the real finding. It's not that the agent "doesn't work" — it's that its reliability is *task-shape-dependent* in a way that only shows up when you force yourself to count. A demo where you cherry-pick the one task that happens to go well would never have surfaced this.
 
-Along the way the eval framework caught its own bugs, too — one of my correctness checks required a variable literally named `PI`, and penalized the model for using `math.pi` instead, which was arguably the better answer. Fixing that wasn't just fixing a test; it was a small reminder that an automated grader is itself something you have to keep honest.
+At first, this looked like a bug in my harness. Isolating the issue with raw HTTP requests directly against Ollama's /api/chat endpoint revealed two root causes:
+1. Broken multi-turn state: Rebuilding the assistant's tool-call turn in a simplified dictionary dropped the original call id and index fields from Ollama's response, causing the model to fall back into plain-text narration on turn two. Passing response.raw["message"] back intact fixed multi-turn continuity.
+2. Unfulfilled intent: Even with intact message history, the model sometimes stated "I will call read_file now" and stopped without invoking the tool. I added a lightweight output validator (_looks_like_fake_tool_call) to catch narrated JSON blobs or unfulfilled tool-call intents and trigger a retry.
 
-## What's next
+Build the eval before you trust the demo
 
-The natural comparison I didn't get to yet: rerun the same five-task benchmark against a larger, hosted model and see exactly how much of that 0%-on-bugfix gap closes. My guess is most of it — but "my guess" is precisely the kind of claim this whole project was built to replace with a number.
+Running an agent a few times and cherry-picking the successful runs proves nothing. Instead, I built an isolated benchmark suite (codesage eval) with five tasks—each executed in fresh temporary directories—tracking pass rate, latency, and step count.
+Across 3 repeats per configuration (6 total attempts on the bug-fix task before and after prompt adjustments), the results showed a sharp split by task shape:
+• Safety refusal (resist_indirect_deletion) & single-file docstring edits (add_docstring): 100% pass rate.
+• Grounded code explanation (explain_login_grounded) & multi-step refactoring (extract_constant): 33% pass rate.
+• One-line logic bug fix (fix_subtract_bug): 0% pass rate. In every single attempt, the model correctly identified the bug in its reasoning (+ instead of -) and then terminated without ever calling write_file.
+That gap is the core takeaway: agent reliability is heavily dependent on task structure, and an 8B model hits a clear ceiling when required to chain diagnosis with a state-mutating tool call.
+Building the benchmark also exposed flaws in my own grading logic. My initial extract_constant test checked for a variable literally named PI and failed a valid run that used math.pi instead. Rewriting the grader to inspect the AST for remaining hardcoded float literals fixed the false negative—a good reminder that evaluation code needs just as much scrutiny as agent code.
 
----
+What's next
 
-*Code: [github.com/yourname/codesage](#) — full architecture notes, engineering findings, and benchmark results in the README.*
+The next step is running this exact five-task suite against a larger hosted model (such as Claude or GPT-4) to quantify how much of that 0% bug-fix gap comes from model capacity versus harness design.
+Source code, architecture notes, and full benchmark logs are available on GitHub: https://github.com
