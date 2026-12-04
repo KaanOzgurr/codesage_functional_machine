@@ -1,5 +1,5 @@
 
-Building a Local Coding Agent — and Finding Out Exactly Where It Breaks
+# Building a Local Coding Agent — and Finding Out Exactly Where It Breaks
 
 Six weeks of building an offline coding agent from scratch, debugging tool-calling failures on an 8B model, and measuring where reliability actually drops off.
 
