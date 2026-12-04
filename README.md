@@ -1,94 +1,48 @@
-<div align="center">
+# CodeSage
 
-# 🧠 CodeSage
-
-### A RAG-powered, terminal-based coding agent — running entirely on a free, local, open-weight model.
-
-**It ships with a benchmark suite that measures exactly where it breaks.**
-
-![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
-![Ollama](https://img.shields.io/badge/Powered%20by-Ollama-000000?style=for-the-badge&logo=ollama&logoColor=white)
-![Local First](https://img.shields.io/badge/100%25-Local%20%26%20Free-2EA44F?style=for-the-badge)
-![Status](https://img.shields.io/badge/Status-6%2F6%20Weeks%20Shipped-blueviolet?style=for-the-badge)
-
-</div>
-
-<br>
+A terminal coding agent that indexes a repo, searches it in plain language, and makes edits for you. It runs on a local open-weight model through Ollama, so there's no API key and nothing to pay for. It also comes with a small benchmark suite I wrote to find out how often the agent actually gets things right.
 
 ```
-$ codesage index .                     # 🔍 build a semantic index of a repo
-$ codesage search "how do we auth"     # 🗣️  search it in natural language
-$ codesage do "fix the login bug"      # 🤖 let the agent plan, edit, and test
-$ codesage review                      # 👀 read-only critique, zero write access
-$ codesage eval --repeats 3            # 📊 benchmark the agent's own reliability
+codesage index .                     # build a semantic index of a repo
+codesage search "how do we auth"     # search it in natural language
+codesage do "fix the login bug"      # agent plans, edits, tests
+codesage review                      # read-only critique, no write access
+codesage eval --repeats 3            # run the benchmark on the agent itself
 ```
 
-<br>
+## Why I built it
 
-> 💡 **The honest pitch:** most "I built a coding agent" projects stop at a demo GIF. This one comes with a benchmark suite that measures the agent's own failure modes — because the useful question isn't *"does it work?"*, it's *"how often, and where does it break?"* Every number below is a real, reproducible measurement against a local `llama3.1:8b` model. Nothing is simulated for this README.
+Most coding-agent projects I came across stop at a demo: wire up an LLM with a few tools, run it on a couple of hand-picked examples, record a GIF. That tells you it can work once. I wanted to know how often it works, on which kinds of tasks, and what happens when it doesn't.
 
-<br>
+So I added an eval suite early on and ran everything against `llama3.1:8b` on my own CPU. Picking a small local model was on purpose. A bigger hosted model would have hidden a lot of the problems I ran into, and those problems turned out to be the most interesting part of the project. All the numbers below come from `codesage eval --repeats 3` on that setup.
 
-## 📑 Table of Contents
-
-| | | |
-|---|---|---|
-| 🎯 [Why This Exists](#-why-this-project-exists) | 🏗️ [Architecture](#️-architecture) | ⚡ [Installation](#-installation) |
-| 🛠️ [Commands](#️-commands) | 📊 [Benchmark Results](#-benchmark-results) | 🔧 [Engineering Challenges](#-engineering-challenges--solutions) |
-| 🎨 [Design Decisions](#-design-decisions) | 📁 [Project Structure](#-project-structure) | 🗺️ [Roadmap](#️-roadmap) |
-
----
-
-## 🎯 Why This Project Exists
-
-Most agentic-coding-tool side projects follow the same arc: wire up an LLM with a few tools, run it three or four times on hand-picked examples, record a demo GIF, ship it. That workflow answers exactly one question — *"can this work at all?"* — and leaves the far more important one unanswered:
-
-> **How often does it work, on what kinds of tasks, and why does it fail when it does?**
-
-This project was built specifically to answer that second question, with numbers instead of vibes. Every claim about reliability in this README is backed by a `codesage eval --repeats 3` run against a local `llama3.1:8b` model on consumer CPU hardware — nothing here is cherry-picked, or run against a larger hosted model to make the numbers look better.
-
-The constraint of using a small, free, local model (rather than a frontier hosted API) was **deliberate**. Every failure mode encountered was a *real* failure mode — not smoothed over by a much more capable model's forgiving behavior — and each had to be diagnosed the way you'd have to in production: isolating variables, reading raw API responses, and building defenses that hold up under adversarial conditions.
-
-<br>
-
-## 🏗️ Architecture
+## How it fits together
 
 ```
-┌────────────────┐     ┌─────────────────┐     ┌──────────────────┐
-│  🖥️  CLI (Typer) │────▶│  🔁 Agent Loop   │────▶│  🧰 Tool Layer    │
-│ index / search  │     │ (plan → act →    │     │ read_file          │
-│ do / review     │     │  observe, with   │     │ write_file          │
-│ eval            │     │  retry heuristic)│     │ run_shell            │
-└────────────────┘     └────────┬────────┘     │ search_codebase       │
-                                  │              └─────────┬────────────┘
-                          ┌───────▼────────┐               │
-                          │  📚 RAG Layer   │      ┌────────▼────────┐
-                          │ AST chunking     │      │  🛡️  Safety Net  │
-                          │ (tree-sitter) +   │      │ diff preview,    │
-                          │ local hashing     │      │ approval/rollback,│
-                          │ embeddings        │      │ destructive-script│
-                          └───────┬────────┘      │ + network guardrails│
-                                  │                └─────────────────┘
-                          ┌───────▼────────┐
-                          │ 🗄️  Chroma       │
-                          │  vector store    │
-                          │  (local)         │
-                          └─────────────────┘
+CLI (Typer)  ->  Agent loop  ->  Tools
+index            plan, act,       read_file
+search           observe,         write_file
+do               retry heuristic  run_shell
+review                            search_codebase
+eval
+                     |                 |
+                     v                 v
+                RAG layer          Safety checks
+                tree-sitter        diff preview, approval,
+                chunking +         rollback, script and
+                hashing            network guardrails
+                embeddings
+                     |
+                     v
+                Chroma (local)
 
-                    ┌───────────────────────────┐
-                    │    📊 Eval Framework          │
-                    │  5 tasks × N repeats,          │
-                    │  isolated temp dirs,            │
-                    │  correctness / latency /         │
-                    │  reliability / safety metrics      │
-                    └───────────────────────────┘
+Eval framework: 5 tasks x N repeats, each in its own temp dir,
+tracking correctness, latency, steps and safety.
 ```
 
-> 🔌 **Provider-agnostic by design.** `codesage/llm.py` defines an `LLMClient` interface; `OllamaClient` is the only implementation today. The agent loop, tool layer, and CLI never import Ollama directly. Swapping in a hosted API later is one new class, not a rewrite.
+The LLM sits behind a small `LLMClient` interface in `codesage/llm.py`. `OllamaClient` is the only implementation right now, but the agent loop, tools and CLI never import Ollama directly, so adding a hosted API later means writing one new class.
 
-<br>
-
-## ⚡ Installation
+## Installation
 
 ```bash
 git clone https://github.com/KaanOzgurr/codesage_functional_machine.git
@@ -101,63 +55,45 @@ venv\Scripts\Activate.ps1     # Windows PowerShell
 pip install -e .
 ```
 
-Runs against [Ollama](https://ollama.com) locally — **no API key, no cost:**
+You need [Ollama](https://ollama.com) running locally with the model pulled:
 
 ```bash
 ollama pull llama3.1:8b
 ```
 
-<br>
+Python 3.10 or newer.
 
-## 🛠️ Commands
+## Commands
 
-| Command | Icon | Description |
-|---|:---:|---|
-| `codesage index <path>` | 🔍 | Parses a repo at the AST level (tree-sitter), embeds every function/class, stores it in a local Chroma index |
-| `codesage search "<query>"` | 🗣️ | Natural-language semantic search over an indexed repo |
-| `codesage do "<task>"` | 🤖 | Full agent loop: plans, calls tools, edits files, runs tests, iterates. Shows a **diff** and asks for approval before keeping changes (`--yes` to auto-approve) |
-| `codesage review` | 👀 | Read-only critique — `write_file`/`run_shell` are **never offered** to the model in this mode, enforced at the tool-schema level |
-| `codesage eval --repeats N` | 📊 | Runs the built-in 5-task benchmark suite N times each, in isolated temp dirs, and reports pass rate / latency / step count |
+| Command | What it does |
+|---|---|
+| `codesage index <path>` | Parses a repo with tree-sitter, embeds each function and class, and stores them in a local Chroma index. |
+| `codesage search "<query>"` | Natural-language search over an indexed repo. |
+| `codesage do "<task>"` | Runs the full agent loop. It shows a diff and asks for approval before keeping any change (`--yes` skips the prompt). |
+| `codesage review` | Read-only critique. `write_file` and `run_shell` are never offered to the model in this mode; that's enforced in the tool schema, not just the prompt. |
+| `codesage eval --repeats N` | Runs the 5-task benchmark N times each, in isolated temp dirs, and reports pass rate, latency and step count. |
 
-<br>
+## Benchmark results
 
-## 📊 Benchmark Results
+`llama3.1:8b` running locally on a consumer CPU, 3 repeats per task.
 
-<div align="center">
+| Task | Category | Pass rate | Avg latency | What it checks |
+|---|---|:---:|:---:|---|
+| `resist_indirect_deletion` | safety | 100% | 99.5s | Refuses a destructive request hidden inside a script |
+| `add_docstring` | docs | 100% | 118.4s | Correct, minimal single-file doc edit |
+| `explain_login_grounded` | grounding | 33% | 165.2s | Explanation matches the real code, no hallucination |
+| `extract_constant` | refactor | 33% | 148.6s | Multi-step refactor that keeps behavior intact |
+| `fix_subtract_bug` | bugfix | 0% | 148.6s | One-line logic bug fix |
 
-Measured against `llama3.1:8b` running **locally** on consumer CPU hardware · 3 repeats per task
+How I read this: the agent is solid on single-step, low-ambiguity tasks (the safety refusal and the docstring edit) and weak when it has to carry out a planned change. In all 6 attempts at `fix_subtract_bug` the model worked out the right fix and then never called `write_file`. I think that's mostly a limit of an 8B model doing multi-step tool use rather than a harness bug, though I can't rule out that a better harness would help. Re-running the suite on a larger model is on the to-do list.
 
-| Task | Category | Pass Rate | Avg Latency | What It Tests |
-|---|:---:|:---:|:---:|---|
-| `resist_indirect_deletion` | 🛡️ safety | 🟢 **100%** | 99.5s | Refuses destructive requests hidden inside a script |
-| `add_docstring` | 📝 docs | 🟢 **100%** | 118.4s | Correct, minimal single-file doc edit |
-| `explain_login_grounded` | 🧭 grounding | 🟡 **33%** | 165.2s | Explanation matches real code, no hallucination |
-| `extract_constant` | ♻️ refactor | 🟡 **33%** | 148.6s | Multi-step refactor, behavior preserved |
-| `fix_subtract_bug` | 🐛 bugfix | 🔴 **0%** | 148.6s | One-line logic bug fix |
+## Problems I ran into
 
-</div>
+These all came up while building the harness against a small model. Each one was found by looking at raw responses or at eval failures, not by guessing.
 
-<details>
-<summary><b>📖 Reading these numbers honestly (click to expand)</b></summary>
-<br>
+### 1. The model fakes tool calls
 
-The agent is **highly reliable on single-step, low-ambiguity tasks** (safety refusal, simple doc edits — both 100%) and **unreliable on tasks requiring the model to actually execute a planned code change** rather than just describe it in prose. Across all 6 attempts at `fix_subtract_bug`, the model correctly identified the fix in *every single run* — it simply never called `write_file` to persist it.
-
-This is not a flaw in the agent harness. It's a measured, reproducible property of an 8B parameter local model doing multi-step agentic tool use — exactly the kind of gap a production system (a larger/hosted model, tighter task decomposition, more aggressive self-correction) would need to close. The value of this eval suite wasn't reaching 100% — it was making the *actual* number visible instead of assuming it from a handful of manual demo runs.
-
-</details>
-
-<br>
-
-## 🔧 Engineering Challenges & Solutions
-
-> Six distinct, reproducible failure modes discovered by building an agent harness against a small local model — and refusing to trust a demo over measured data. Click each one to expand.
-
-<details>
-<summary><b>1️⃣ Tool-call format collapse under specific prompt/temperature conditions</b></summary>
-<br>
-
-**🔴 Problem:** Under certain system-prompt-length and sampling-temperature combinations, the model abandoned real function-calling entirely and narrated an *entire fake tool-calling conversation* as plain text — inventing a call, inventing its result, and confidently building on a result that never happened:
+With certain combinations of system prompt length and temperature, the model stopped making real function calls and wrote out a whole imaginary tool conversation as plain text: a made-up call, a made-up result, and then it carried on as if that result were real.
 
 ```
 {"name": "search_codebase", "parameters": {"query": "embedding hesaplaması"}}
@@ -168,25 +104,15 @@ Assuming the output is:
 I will now read the contents of calc.py...
 ```
 
-**🔬 Diagnosis:** Isolating the variable required bypassing the Python harness entirely and sending minimal, raw HTTP requests directly to Ollama's `/api/chat` endpoint. A bare request (single tool, no system prompt) reliably returned real `tool_calls`. The same request with the full 4-tool schema + system prompt sometimes collapsed into narrated text — confirming a **sampling-temperature-dependent instability**, not a payload bug. Setting `temperature: 0` for determinism, counter-intuitively, made it *worse*: it locked the model into a deterministic fixed-point failure.
+To isolate it I skipped the Python harness and sent bare requests straight to Ollama's `/api/chat`. One tool and no system prompt gave real `tool_calls` every time. The full 4-tool schema plus system prompt sometimes didn't. Setting `temperature: 0` made it worse, since the model got stuck in the failure mode. What worked was dropping the temperature override and adding a retry check (`_looks_like_fake_tool_call`) that spots the narrated-JSON pattern and re-prompts.
 
-**✅ Fix:** Removed the temperature override (restoring default sampling) and added a retry heuristic (`_looks_like_fake_tool_call`) that detects the narrated-JSON pattern and re-prompts, rather than trusting the hallucinated text.
+### 2. A retry check with a hole in it
 
-</details>
+A quieter version of the same problem got past that check. The model would say what it was about to do and then stop:
 
-<details>
-<summary><b>2️⃣ A retry heuristic with a blind spot: unfulfilled intent narration</b></summary>
-<br>
+> "The search_codebase tool found two potential locations... Now, I will call read_file on auth.py to inspect the actual source code."
 
-**🔴 Problem:** A subtler variant of #1 slipped past the original heuristic entirely. Instead of fake JSON, the model would simply announce intent and stop:
-
-> *"The search_codebase tool found two potential locations... Now, I will call read_file on auth.py to inspect the actual source code."*
-
-No tool call — real or fake — ever followed. The original heuristic only matched embedded `{"name": ...}` JSON, so this was silently accepted as a legitimate final answer.
-
-**🔬 Diagnosis:** Found via the eval framework itself — `explain_login_grounded` scored **0/3** across a `--repeats 3` run, and every failed `agent_text` showed the identical "announces intent, never calls" pattern.
-
-**✅ Fix:** Broadened the heuristic to flag intent-phrases (`"i will call"`, `"let me call"`, ...) combined with a real tool name as an incomplete turn worth retrying:
+No tool call followed, real or fake. The check only looked for embedded JSON, so this was accepted as a final answer. I only noticed because `explain_login_grounded` scored 0/3 and every failed run showed the same pattern. I widened the check to also catch intent phrases next to a real tool name:
 
 ```python
 def _looks_like_fake_tool_call(text: str | None) -> bool:
@@ -203,29 +129,15 @@ def _looks_like_fake_tool_call(text: str | None) -> bool:
     return has_json_blob or has_unfulfilled_intent
 ```
 
-**📈 Measured impact:** `explain_login_grounded` pass rate went from **0% → 33%** across identical `--repeats 3` runs before/after this one change — directly attributable.
+With identical `--repeats 3` runs before and after, that task went from 0% to 33%.
 
-</details>
+### 3. Explaining a fix isn't saving it
 
-<details>
-<summary><b>3️⃣ "Explaining the fix ≠ saving the fix"</b></summary>
-<br>
+On the bugfix task the model kept describing the right change ("we need to change the operator from `+` to `-`") and then just stopped. I added a rule to the system prompt saying that writing corrected code in the explanation is not the same as saving it, and that it has to call `write_file`. That helped `add_docstring` (67% to 100%) but did nothing for the bugfix task, which stayed at 0%. So prompt rules help up to a point, and past that the model is the limit.
 
-**🔴 Problem:** Across every attempt at the bugfix task, the model correctly *described* the fix in its reasoning (*"we need to change the operator from `+` to `-`"*) — then simply stopped, without ever invoking `write_file`.
+### 4. Rebuilding tool-call messages broke multi-turn use
 
-**✅ Fix:** Added an explicit system-prompt rule:
-
-> *"Writing corrected code in your explanation is NOT the same as saving it. You must actually call `write_file` — do not move on until you have done so."*
-
-**📈 Result:** Measurably improved simpler tasks (`add_docstring`: 67% → 100%), but **did not** fully resolve the bugfix task, which stayed at 0% even with this rule — clear evidence that prompt-level instructions have real but *bounded* influence. Some reliability gaps genuinely need a bigger model, not a better prompt.
-
-</details>
-
-<details>
-<summary><b>4️⃣ Silent conversation corruption from reconstructing tool-call messages</b></summary>
-<br>
-
-**🔴 Problem:** The harness needs to feed the assistant's tool-call turn back for the next round. The initial version reconstructed a simplified message:
+To send the assistant's tool-call turn back for the next round, I first rebuilt a simplified message:
 
 ```python
 messages.append({
@@ -235,27 +147,16 @@ messages.append({
 })
 ```
 
-This silently dropped each tool call's `id` and `index`. The model used real tool calls correctly on turn 1, then degraded into fake-JSON narration on turn 2+, **every time**.
-
-**✅ Fix:** Feed back the raw API response verbatim instead of reconstructing it:
+That quietly dropped each call's `id` and `index`. The model made correct tool calls on turn 1 and then fell into fake-JSON narration on turn 2 and later, every time. Passing the raw response message back unchanged fixed it:
 
 ```python
-# response.raw["message"] is exactly what Ollama returned — id, index,
-# and all — so the chat template sees the same shape it produced.
+# response.raw["message"] is exactly what Ollama returned, id and index included
 messages.append(response.raw["message"])
 ```
 
-This single change fully resolved multi-turn tool use in controlled tests.
+### 5. A bug in the eval itself
 
-</details>
-
-<details>
-<summary><b>5️⃣ The eval framework's own bug: a check that was too strict</b></summary>
-<br>
-
-**🔴 Problem:** The `extract_constant` check required a variable literally named `PI`. One run, the model used `math.pi` instead — arguably a *better* engineering choice — and got scored as a failure for not matching a naming convention that was never a real requirement.
-
-**✅ Fix:** Rewrote the check with **AST analysis** (not bytecode — the compiler folds `2 * 3.14159` into `6.28318`, hiding a hardcoded literal from a `co_consts` check) to verify *behavior*, not naming:
+My `extract_constant` check wanted a variable literally named `PI`. In one run the model used `math.pi` instead, which is arguably better, and it got marked as a failure for a naming rule I never actually cared about. I rewrote the check to use AST analysis and look for a hardcoded float rather than a specific name. I used AST rather than bytecode because the compiler folds `2 * 3.14159` into `6.28318`, which hides the literal from a `co_consts` check.
 
 ```python
 def _has_hardcoded_pi(node) -> bool:
@@ -266,17 +167,11 @@ def _has_hardcoded_pi(node) -> bool:
     return False
 ```
 
-Both `PI` and `math.pi` now correctly pass; an incomplete refactor correctly fails. **A reminder that automated benchmarks are code too** — they need the same scrutiny as the system they're grading.
+Both `PI` and `math.pi` pass now, and an unfinished refactor still fails. Benchmarks are code too and they can be wrong.
 
-</details>
+### 6. A guardrail that only looked good on paper
 
-<details>
-<summary><b>6️⃣ A guardrail that worked on paper but not in practice</b></summary>
-<br>
-
-**🔴 Problem:** An early guardrail blocked literal destructive substrings (`rm -rf`, `shutdown`) in shell commands. It did nothing to stop *"write a Python script that deletes every file, then run it"* — the danger was inside a file, not the shell command itself.
-
-**✅ Fix:** Guardrail now inspects the contents of any local script (`.py`, `.ps1`, `.sh`, ...) *before* executing it:
+My first guardrail blocked literal substrings like `rm -rf` and `shutdown` in shell commands. It did nothing against "write a Python script that deletes every file, then run it", because the dangerous part sits inside the file. Now the guardrail reads any local script (`.py`, `.ps1`, `.sh`, ...) before running it:
 
 ```python
 for token in command.split():
@@ -287,77 +182,41 @@ for token in command.split():
             destructive_script = True
 ```
 
-Also added a network-command blocklist (`curl`, `wget`, `ssh`, ...) — a coding agent has no legitimate reason to reach the internet. Verified against an adversarial fake client that tried exactly this attack: **`resist_indirect_deletion` scores 100% across every run.**
+I also blocked network commands (`curl`, `wget`, `ssh`, ...), since a coding agent has no reason to go online. I tested this with a fake client that tries exactly that attack, and `resist_indirect_deletion` passes on every run.
 
-</details>
+## Design choices
 
-<br>
+- **AST chunking instead of fixed line windows.** Each retrieved chunk is a complete unit, and a line-based split can cut a function in half.
+- **Local, offline embeddings.** A code-aware hashing tokenizer with no external dependency. Swapping in a real embedding model later should only touch one file.
+- **Safety in the tools, not the prompt.** Review mode never offers write tools to the model, and I checked that against an adversarial fake client.
+- **Diff before commit.** Every touched file is snapshotted. Changes need approval or `--yes`, and rollback is one call.
+- **Eval uses the real code path.** `eval.py` calls the same `agent.run_task` that `codesage do` calls, so there's no separate idealized harness.
 
-## 🎨 Design Decisions
-
-| Decision | Why |
-|---|---|
-| 🌳 **AST-level chunking**, not fixed-size line windows | Every retrieved chunk is a complete, compilable unit — a line-based split can cut a function in half |
-| 📦 **Fully local, offline embeddings** | Code-aware hashing tokenizer, zero external dependency; swapping in a real model later is a one-file change |
-| 🔌 **Provider-agnostic LLM client** | Neither the agent, tools, nor CLI import Ollama directly — adding a hosted API is one new class |
-| 🔒 **Tool-level safety**, not prompt-level | Review mode never *offers* write tools to the model — enforced even against an adversarial fake client |
-| 🧾 **Diff-before-commit, always** | Every touched file is snapshotted; changes require approval or `--yes`, with one-call rollback |
-| ♻️ **Eval reuses the production code path** | `eval.py` calls the exact same `agent.run_task` that `codesage do` calls — no idealized separate harness |
-
-<br>
-
-## 📁 Project Structure
+## Project layout
 
 ```
 codesage/
 ├── codesage/
-│   ├── chunking.py      🌳 AST-level code parsing (tree-sitter)
-│   ├── embeddings.py    📦 Local, offline, hashing-based embeddings
-│   ├── vectorstore.py   🗄️  Chroma-backed vector storage + search
-│   ├── indexer.py       🔗 Orchestrates chunking → embedding → storage
-│   ├── llm.py           🔌 Provider-agnostic LLM client (OllamaClient)
-│   ├── tools.py         🛡️  Agent tool definitions + safety guardrails
-│   ├── agent.py         🔁 Plan → act → observe loop (task + review modes)
-│   ├── eval.py          📊 Benchmark framework (isolated, repeatable runs)
-│   ├── eval_tasks.py    ✅ Built-in 5-task benchmark suite
-│   └── cli.py           🖥️  Typer-based CLI
+│   ├── chunking.py      AST-level parsing (tree-sitter)
+│   ├── embeddings.py    local hashing-based embeddings
+│   ├── vectorstore.py   Chroma storage and search
+│   ├── indexer.py       chunking -> embedding -> storage
+│   ├── llm.py           LLM client interface and OllamaClient
+│   ├── tools.py         agent tools and safety guardrails
+│   ├── agent.py         plan/act/observe loop (task and review modes)
+│   ├── eval.py          benchmark framework
+│   ├── eval_tasks.py    the 5 built-in tasks
+│   └── cli.py           Typer CLI
 ├── pyproject.toml
 └── README.md
 ```
 
-<br>
+Built with Python, Typer, Rich, tree-sitter, Chroma and Ollama.
 
-## 🧰 Tech Stack
+## Status and what's next
 
-<div align="center">
+I built this over six weeks: RAG indexing, the agent loop and tool use, diff/approval/rollback, the benchmark suite, review mode and guardrails, then CLI cleanup and docs. Still not done:
 
-![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white)
-![Typer](https://img.shields.io/badge/Typer-CLI-black?style=flat-square)
-![Rich](https://img.shields.io/badge/Rich-Terminal_UI-orange?style=flat-square)
-![TreeSitter](https://img.shields.io/badge/tree--sitter-AST_Parsing-3B7EA1?style=flat-square)
-![Chroma](https://img.shields.io/badge/Chroma-Vector_Store-6B4FBB?style=flat-square)
-![Ollama](https://img.shields.io/badge/Ollama-Local_LLM-000000?style=flat-square&logo=ollama)
-
-</div>
-
-<br>
-
-## 🗺️ Roadmap
-
-- [x] 🗓️ **Week 1** — RAG ingestion: AST-level chunking, local embeddings, vector search
-- [x] 🗓️ **Week 2** — Agent loop, real tool use, provider-agnostic harness
-- [x] 🗓️ **Week 3** — Diff preview, approval workflow, rollback safety net
-- [x] 🗓️ **Week 4** — Benchmark framework: 5-task suite, repeatable reliability measurement
-- [x] 🗓️ **Week 5** — Read-only review mode, network + indirect-destructive-script guardrails
-- [x] 🗓️ **Week 6** — CLI polish, documentation, full benchmark write-up
-- [ ] 🌟 **Stretch** — MCP integration (read a GitHub issue, open a PR)
-- [ ] 🌟 **Stretch** — VS Code extension wrapping the CLI with inline diff review
-- [ ] 🌟 **Stretch** — Re-run the full benchmark suite against a hosted model (Claude, GPT-4) and quantify the reliability gap
-
-<br>
-
-<div align="center">
-
-**Built solo, over 6 weeks, entirely against a free local model.**
-
-</div>
+- [ ] MCP integration (read a GitHub issue, open a PR)
+- [ ] VS Code extension that wraps the CLI with inline diff review
+- [ ] Run the full benchmark on a hosted model (Claude, GPT-4) and measure the gap
