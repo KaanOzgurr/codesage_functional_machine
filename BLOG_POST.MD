@@ -11,8 +11,10 @@ To keep the constraints clear, I used no paid APIs. Everything runs offline agai
 ## What "agentic" actually costs you
 
 The RAG pipeline (AST-level chunking with tree-sitter, local hashing-based embeddings, and Chroma) came together quickly and worked reliably. The agent loop was a different story.
+
 When I first wired up tool-calling, the model would periodically stop emitting actual function calls and instead narrate an entire fake tool conversation as plain text:
 
+```text
 {"name": "search_codebase", "parameters": {"query": "embedding calculation"}}
 Assuming the output is: [{"name": "calc.py", "location": "/path/to/calc.py"}]
 I will now read the contents of calc.py...
@@ -37,7 +39,7 @@ Across 3 repeats per configuration (6 total attempts on the bug-fix task before 
 That gap is the core takeaway: agent reliability is heavily dependent on task structure, and an 8B model hits a clear ceiling when required to chain diagnosis with a state-mutating tool call.
 Building the benchmark also exposed flaws in my own grading logic. My initial extract_constant test checked for a variable literally named PI and failed a valid run that used math.pi instead. Rewriting the grader to inspect the AST for remaining hardcoded float literals fixed the false negative—a good reminder that evaluation code needs just as much scrutiny as agent code.
 
-# What's next
+## What's next
 
 The next step is running this exact five-task suite against a larger hosted model (such as Claude or GPT-4) to quantify how much of that 0% bug-fix gap comes from model capacity versus harness design.
 Source code, architecture notes, and full benchmark logs are available on GitHub: https://github.com
