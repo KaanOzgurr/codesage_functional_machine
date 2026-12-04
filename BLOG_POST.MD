@@ -18,6 +18,7 @@ When I first wired up tool-calling, the model would periodically stop emitting a
 {"name": "search_codebase", "parameters": {"query": "embedding calculation"}}
 Assuming the output is: [{"name": "calc.py", "location": "/path/to/calc.py"}]
 I will now read the contents of calc.py...
+```
 
 
 
